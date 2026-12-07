@@ -149,30 +149,47 @@ def is_fresh_claim(last_alerted_at, alerted_for, last_synced_at) -> bool:
     return last_synced_at is not None and alerted_for < last_synced_at
 
 
-def _claim_alerts(conn, alerts: list[dict]) -> list[dict]:
-    """Persist each unit's missed-day count; return only the units whose alert email is
-    CLAIMED now (see is_fresh_claim)."""
-    claimed = []
+def _alertable(conn, alerts: list[dict]) -> list[dict]:
+    """The subset of alert units whose email is due NOW (once per streak — see
+    is_fresh_claim). Read-only: a claim is only PERSISTED after the email actually
+    sends, so a failed send never burns the streak (2026-12-07: Resend rejected an
+    unverified From domain after the claim was written, and the alert was lost)."""
+    out = []
+    with conn.cursor() as cur:
+        for r in alerts:
+            cur.execute("select last_alerted_at, alerted_for from unit_freshness "
+                        "where unit_id = %s", (r["unit_id"],))
+            row = cur.fetchone()
+            last_alerted_at, alerted_for = row if row else (None, None)
+            if is_fresh_claim(last_alerted_at, alerted_for, r.get("last_synced_at")):
+                out.append(r)
+    return out
+
+
+def _persist_state(conn, alerts: list[dict], *, mark_alerted: bool) -> None:
+    """Write missed-day counters for every alert unit; with mark_alerted, also stamp
+    the once-per-streak claim (call ONLY after a successful send)."""
     with conn.cursor() as cur:
         for r in alerts:
             cur.execute(
-                """insert into unit_freshness (unit_id, stake_id, consecutive_missed_days, updated_at)
-                   values (%s, %s, %s, now())
+                """insert into unit_freshness (unit_id, stake_id, consecutive_missed_days,
+                                               last_alerted_at, alerted_for, updated_at)
+                   values (%s, %s, %s, %s, %s, now())
                    on conflict (unit_id) do update
                      set stake_id = excluded.stake_id,
                          consecutive_missed_days = excluded.consecutive_missed_days,
-                         updated_at = now()
-                   returning last_alerted_at, alerted_for""",
-                (r["unit_id"], r["stake_id"], min(r["missed"], 10 ** 6)))
-            last_alerted_at, alerted_for = cur.fetchone()
-            if is_fresh_claim(last_alerted_at, alerted_for, r.get("last_synced_at")):
+                         last_alerted_at = coalesce(excluded.last_alerted_at,
+                                                    unit_freshness.last_alerted_at),
+                         alerted_for = coalesce(excluded.alerted_for,
+                                                unit_freshness.alerted_for),
+                         updated_at = now()""",
+                (r["unit_id"], r["stake_id"], min(r["missed"], 10 ** 6), None, None))
+            if mark_alerted:
                 cur.execute(
                     "update unit_freshness set last_alerted_at = now(), alerted_for = %s "
                     "where unit_id = %s",
                     (r.get("last_synced_at"), r["unit_id"]))
-                claimed.append(r)
     conn.commit()
-    return claimed
 
 
 def _clear_counters(conn, healthy_ids: list[str]) -> None:
@@ -249,7 +266,7 @@ def run(dry_run: bool = False) -> int:
         if dry_run:
             print("[watchdog] dry-run: no counters written, no email sent")
             return 0
-        claimed = _claim_alerts(conn, alerts) if alerts else []
+        claimed = _alertable(conn, alerts) if alerts else []
         _clear_counters(conn, healthy_ids)
         if claimed:
             from backend import mailer
@@ -261,8 +278,13 @@ def run(dry_run: bool = False) -> int:
                 print(f"[watchdog] alert email to owner: {'sent' if sent else 'FAILED'} "
                       f"({len(claimed)} units)")
             else:
-                logger.error("freshness alert claimed but NO owner email is configured "
+                logger.error("freshness alert due but NO owner email is configured "
                              "(OWNER_EMAIL env / app_settings.owner_email / app_admins)")
+            # The claim is persisted ONLY after a successful send — a failed send
+            # leaves the streak unclaimed so the next run retries the email.
+            _persist_state(conn, alerts, mark_alerted=bool(sent))
+        elif alerts:
+            _persist_state(conn, alerts, mark_alerted=False)
             # Logging for the admin console: one diagnostics row per stale stake.
             try:
                 from backend import db as _db

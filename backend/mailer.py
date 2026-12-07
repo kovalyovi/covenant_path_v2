@@ -84,10 +84,15 @@ def stake_from(conn, stake_id: str) -> str | None:
 def send_email(to: str, subject: str, html: str, from_email: str | None = None) -> bool:
     host, port, user, password, default_from = _smtp_config()
     sender = from_email or default_from
-    # Prefer Resend's HTTP API (one key, no SMTP setup); fall back to SMTP if not configured.
+    # Prefer Resend's HTTP API (one key, no SMTP setup); fall back to SMTP when Resend
+    # isn't configured — AND when it is configured but the send fails (2026-12-07: a CI
+    # secret carried an unverified From domain, Resend 403'd, and with no fallback the
+    # freshness alert — and every digest/invite on that path — was silently lost).
     resend = _send_resend(to, subject, html, sender)
-    if resend is not None:
-        return resend
+    if resend:
+        return True
+    if resend is False and not (host and user and password):
+        return False
     if not (host and user and password):
         logger.warning("no email transport configured; skipping email to %s "
                        "(set RESEND_API_KEY or SMTP_*)", to)

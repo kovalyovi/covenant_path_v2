@@ -35,6 +35,13 @@ jobs:
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
       RESEND_FROM: ${{ secrets.RESEND_FROM }}
+      # mailer prefers SMTP_FROM over RESEND_FROM; both must name the verified
+      # membercovenantpath.org sender (a stale covenantpath.org value 403s on Resend).
+      SMTP_FROM: ${{ secrets.SMTP_FROM }}
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT }}
+      SMTP_USER: ${{ secrets.SMTP_USER }}
+      SMTP_PASS: ${{ secrets.SMTP_PASS }}
       APP_URL: ${{ secrets.APP_URL }}
       OWNER_EMAIL: ${{ secrets.OWNER_EMAIL }}
     steps:
