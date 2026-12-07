@@ -26,9 +26,11 @@ test.describe('navigation and gates', () => {
     await expect(page).toHaveURL(/\/kpis$/);
     await expect(page.getByText("From this stake's covenant-path data")).toBeVisible();
 
-    await rail.getByRole('link', { name: 'Table' }).click();
-    await expect(page).toHaveURL(/\/table$/);
-    await expect(page.getByRole('table')).toBeVisible();
+    // The 5th tab is Families since D81 (Table + Leaders moved to the app-bar menu as
+    // inline pages); the mocked stake has no part-member families → the empty state.
+    await rail.getByRole('link', { name: 'Families' }).click();
+    await expect(page).toHaveURL(/\/families$/);
+    await expect(page.getByText('No part-member families yet')).toBeVisible();
 
     await rail.getByRole('link', { name: 'Baptisms' }).click();
     await expect(page).toHaveURL(/\/baptisms$/);

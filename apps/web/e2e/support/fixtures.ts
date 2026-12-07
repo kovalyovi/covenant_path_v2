@@ -244,6 +244,7 @@ export interface CredentialJson {
   complete?: boolean;
   principal_name?: string | null;
   is_provider?: boolean;
+  is_credential_holder?: boolean;
   enrolled_at?: string | null;
   last_error?: string | null;
 }

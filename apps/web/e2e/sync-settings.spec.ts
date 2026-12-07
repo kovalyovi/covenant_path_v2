@@ -33,7 +33,7 @@ test.describe('sync settings sheet', () => {
   test('active provider → Sync now + Revoke, no Re-authorize', async ({ page }) => {
     await openDashboard(page, {
       broker: {
-        'GET /auth/enrollment-status': { json: enrollmentStatus({}, { state: 'active', is_provider: true }) },
+        'GET /auth/enrollment-status': { json: enrollmentStatus({}, { state: 'active', is_provider: true, is_credential_holder: true }) },
       },
     });
     const sheet = await openSyncSettings(page);
@@ -50,7 +50,7 @@ test.describe('sync settings sheet', () => {
     await openDashboard(page, {
       broker: {
         'GET /auth/enrollment-status': {
-          json: enrollmentStatus({}, { state: 'stale', is_provider: true, last_error: lastError }),
+          json: enrollmentStatus({}, { state: 'stale', is_provider: true, is_credential_holder: true, last_error: lastError }),
         },
       },
     });
