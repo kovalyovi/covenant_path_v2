@@ -55,7 +55,10 @@ concurrency:
 jobs:
   # ---- prepare: which stakes to sync (honors the ET schedule gate) -----------
   prepare:
-    runs-on: ubuntu-latest
+    # Pinned (not ubuntu-latest): ubuntu-latest migrated to Ubuntu 26 in Nov 2026 and
+    # Playwright 1.60 cannot install Chromium there — every real sync died in "Install
+    # dependencies" for ~3 weeks while off-window runs (empty matrix) stayed green.
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     outputs:
       stakes: ${{ steps.list.outputs.stakes }}
@@ -89,7 +92,7 @@ jobs:
   sync:
     needs: prepare
     if: ${{ needs.prepare.outputs.stakes != '[]' && needs.prepare.outputs.stakes != '' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false   # one stake failing must not cancel the others
@@ -114,6 +117,11 @@ jobs:
       GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
       GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
       GOOGLE_OAUTH_REDIRECT: ${{ secrets.GOOGLE_OAUTH_REDIRECT }}
+      # So the in-script stale-credential emails to the PROVIDER can actually send from CI
+      # (admin._send_email needs RESEND_API_KEY; the re-auth link needs APP_URL). Without
+      # these the once-per-streak claim was consumed and the email silently skipped.
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      APP_URL: ${{ secrets.APP_URL }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
@@ -121,9 +129,15 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install dependencies
-        run: |
-          pip install -r requirements.txt
-          python -m playwright install --with-deps chromium   # only for rare self-heal
+        run: pip install -r requirements.txt
+
+      # Chromium is ONLY for the rare action-id self-heal (profile action ids go stale when
+      # LCR redeploys); the sync itself is pure-requests. This step must NEVER fail the sync:
+      # in Nov 2026 the Ubuntu 26 runner made `playwright install` exit 1 and — sharing a
+      # step with pip — it killed every scheduled sync for ~3 weeks before the script ran.
+      - name: Install Chromium for action-id self-heal (best-effort)
+        continue-on-error: true
+        run: python -m playwright install --with-deps chromium
 
       - name: Restore profile cache
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5

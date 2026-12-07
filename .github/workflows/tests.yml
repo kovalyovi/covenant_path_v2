@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: ubuntu-latest (26.04) breaks Playwright install
     # On schedule/dispatch there is no diff — everything runs (the filter only narrows pushes).
     outputs:
       backend: ${{ github.event_name != 'push' && 'true' || steps.filter.outputs.backend }}
@@ -53,7 +53,7 @@ jobs:
   lint-backend:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: ubuntu-latest (26.04) breaks Playwright install
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
@@ -65,7 +65,7 @@ jobs:
   backend-offline:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: ubuntu-latest (26.04) breaks Playwright install
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
@@ -81,7 +81,7 @@ jobs:
     # Zero secrets — safe anywhere.
     needs: changes
     if: needs.changes.outputs.backend == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: ubuntu-latest (26.04) breaks Playwright install
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
@@ -93,7 +93,7 @@ jobs:
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: ubuntu-latest (26.04) breaks Playwright install
     defaults:
       run: { working-directory: apps/web }
     steps:
@@ -109,7 +109,7 @@ jobs:
     # Playwright UI-state lane: everything mocked at the network edge — zero secrets.
     needs: changes
     if: needs.changes.outputs.web == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: ubuntu-latest (26.04) breaks Playwright install
     defaults:
       run: { working-directory: apps/web }
     steps:
@@ -130,7 +130,7 @@ jobs:
     # Existing live suites against PRODUCTION Supabase (read/temp-row tests, service key needed).
     # Nightly + manual only — never on plain pushes, never reachable from forks.
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: ubuntu-latest (26.04) breaks Playwright install
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -158,7 +158,7 @@ jobs:
     # test project (seeding vs the enroll/revoke loop), so they must never race.
     if: github.event_name != 'push'
     needs: rls-matrix-testproject
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: ubuntu-latest (26.04) breaks Playwright install
     concurrency:
       group: testproject-writers
       cancel-in-progress: false
@@ -193,7 +193,7 @@ jobs:
     # Phase B: seeded persona matrix against the DEDICATED TEST Supabase project.
     # Runs only when the CP_TEST_SUPABASE_* secrets exist (set them after creating the project).
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: ubuntu-latest (26.04) breaks Playwright install
     env:
       CP_TEST_SUPABASE_URL: ${{ secrets.CP_TEST_SUPABASE_URL }}
       CP_TEST_SUPABASE_ANON_KEY: ${{ secrets.CP_TEST_SUPABASE_ANON_KEY }}
