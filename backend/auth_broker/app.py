@@ -152,7 +152,13 @@ def _login_eval(res: dict, store: bool, rid: str, t0: float | None = None) -> di
     # authorized:false is in the RESPONSE. RLS already gates data; this makes the client refuse the
     # session. A consent flow (store) is never auto-blocked; the eval re-verifies on a real attempt.
     # The background refresh above keeps this self-healing if the member is later called.
-    if not store and ident.get("has_calling") is False:
+    if (not store and ident.get("has_calling") is False
+            and enroll._role_scope(ident.get("email")) in ("none", "unknown")):
+        # Roles guard (2026-12-07): provisioned user_roles are the DB truth (nightly sync,
+        # keyed by this verified email). A cached has_calling=False must never block an
+        # account that HOLDS roles — the Cary 1st bishop was blocked exactly that way when
+        # the gate's user-context parser missed LCR's live positions shape. Falling
+        # through lets the full eval re-derive (and heal) the flag; RLS gates data anyway.
         from types import SimpleNamespace
         ctx = SimpleNamespace(unit_number=ident.get("unit_number"), unit_name=ident.get("stake_name"))
         _FAST_POOL.submit(enroll._audit_login, ident.get("email"), ident.get("name"), ctx, {},

@@ -183,7 +183,20 @@ def _password_authenticator_id(remediation: dict) -> str:
 
 
 def _authenticate_okta(session: requests.Session, identifier: str, password: str) -> None:
-    """Phase 1: complete the IDX transaction to establish the Okta session cookie."""
+    """Phase 1: complete the IDX transaction to establish the Okta session cookie.
+    One fresh-transaction retry when Okta answers the identify step HTTP 428 (an
+    intermittent transaction rejection since Nov 2026 — not a credential failure)."""
+    try:
+        _authenticate_okta_once(session, identifier, password)
+    except LoginError as exc:
+        if "identify" not in str(exc) or "428" not in str(exc):
+            raise
+        logger.warning("Okta 428 at identify — retrying once on a fresh transaction")
+        session.cookies.clear()
+        _authenticate_okta_once(session, identifier, password)
+
+
+def _authenticate_okta_once(session: requests.Session, identifier: str, password: str) -> None:
     verifier, challenge = _pkce()
     state = secrets.token_hex(16)
 

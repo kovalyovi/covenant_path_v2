@@ -86,6 +86,16 @@ def friendly_auth_error(exc: Exception) -> AuthError:
             "This Church Account is temporarily locked (too many attempts). Unlock it at "
             "churchofjesuschrist.org, then sign in here again.",
             kind="account_locked", root_cause=raw)
+    # Okta HTTP 428 at identify (intermittent since Nov 2026, no message attached): the
+    # TRANSACTION was rejected (an extra-verification precondition our headless flow can't
+    # satisfy), not the password. Name the working alternatives instead of a raw HTTP code.
+    if "428" in raw:
+        return AuthError(
+            "The Church sign-in service asked for an extra verification step that this "
+            "sign-in can't complete right now — it does this intermittently, and your "
+            "password was not rejected. Please try again in a few minutes; if it persists, "
+            "use the backup sign-in (emailed code) or a passkey if you've set one up.",
+            kind="okta_precondition", root_cause=raw)
     # Okta returns "Password requirements were not met" when the submitted password is rejected at the
     # IDX challenge — in practice a wrong password OR an account whose password expired / no longer
     # meets the Church's policy (Okta then wants a reset). It read as a confusing dead-end (Ken Packer,
@@ -351,9 +361,31 @@ def _interact_introspect(session: requests.Session, login_id: str) -> tuple[dict
     return payload, verifier
 
 
+def _is_identify_428(exc: Exception) -> bool:
+    """Okta's intermittent HTTP 428 at the IDX identify step (no message attached; seen
+    from datacenter IPs since Nov 2026 — D83/D85). It rejects the TRANSACTION, not the
+    credentials, so one fresh interact→identify is the right first response."""
+    text = str(exc)
+    return "identify" in text and "428" in text
+
+
 def _drive_to_password(session: requests.Session, identifier: str, password: str, login_id: str) -> tuple[dict, str]:
     """interact -> introspect -> identify -> (select password) -> answer password.
-    Returns (payload, pkce_verifier) so the caller can exchange the interaction_code for tokens."""
+    Returns (payload, pkce_verifier) so the caller can exchange the interaction_code for tokens.
+    One transparent retry on a fresh transaction when Okta 428s the identify step."""
+    try:
+        return _drive_to_password_once(session, identifier, password, login_id)
+    except Exception as exc:  # noqa: BLE001 — classified; only the 428-at-identify retries
+        if not _is_identify_428(exc):
+            raise
+        logger.warning("[auth %s] Okta 428 at identify — retrying once on a fresh transaction",
+                       login_id)
+        session.cookies.clear()
+        time.sleep(1)
+        return _drive_to_password_once(session, identifier, password, login_id)
+
+
+def _drive_to_password_once(session: requests.Session, identifier: str, password: str, login_id: str) -> tuple[dict, str]:
     payload, verifier = _interact_introspect(session, login_id)
 
     identified = selected = answered_password = False

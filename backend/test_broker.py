@@ -1387,8 +1387,10 @@ def _gate_env(ctx, cred_summary):
     import types as _types
     from backend.auth_broker import identity_cache
     old = (enroll.SUPABASE_URL, enroll.SERVICE_KEY, enroll._stored_credential_summary,
-           enroll._client_from_cookies, enroll._audit_login, identity_cache.set_unit)
+           enroll._client_from_cookies, enroll._audit_login, identity_cache.set_unit,
+           enroll._role_scope)
     enroll.SUPABASE_URL, enroll.SERVICE_KEY = "https://example.invalid", "key"
+    enroll._role_scope = lambda email: "none"  # hermetic: roles guard defaults to no roles
     enroll._stored_credential_summary = lambda unit: cred_summary
     enroll._client_from_cookies = lambda cookies: _types.SimpleNamespace(user_context=lambda: ctx)
     audited: dict = {}
@@ -1400,7 +1402,8 @@ def _gate_env(ctx, cred_summary):
 
     def _restore():
         (enroll.SUPABASE_URL, enroll.SERVICE_KEY, enroll._stored_credential_summary,
-         enroll._client_from_cookies, enroll._audit_login, identity_cache.set_unit) = old
+         enroll._client_from_cookies, enroll._audit_login, identity_cache.set_unit,
+         enroll._role_scope) = old
 
     return audited, cached, _restore
 
@@ -1491,8 +1494,9 @@ def test_calling_gate_check_sync() -> None:
     import types as _types
     from backend.auth_broker import identity_cache
     old = (enroll.SUPABASE_URL, enroll.SERVICE_KEY, enroll._user_context_with_establish,
-           identity_cache.set_unit, enroll._audit_login)
+           identity_cache.set_unit, enroll._audit_login, enroll._role_scope)
     enroll.SUPABASE_URL, enroll.SERVICE_KEY = "https://example.invalid", "key"
+    enroll._role_scope = lambda email: "none"
     cached: dict = {}
     identity_cache.set_unit = (lambda u, i, unit, stake, has_calling=None:
                                cached.update({"has_calling": has_calling}))
@@ -1524,7 +1528,120 @@ def test_calling_gate_check_sync() -> None:
         check("sync gate allows on LCR error", out3 is None)
     finally:
         (enroll.SUPABASE_URL, enroll.SERVICE_KEY, enroll._user_context_with_establish,
-         identity_cache.set_unit, enroll._audit_login) = old
+         identity_cache.set_unit, enroll._audit_login, enroll._role_scope) = old
+
+
+def test_user_context_live_shape() -> None:
+    # Regression (2026-12-06, Cary 1st bishop blocked): LCR's live user-context has NO
+    # top-level activePosition/positions — callings live in selectedUnitContext.positions.
+    # UserContext.from_api must surface them, or every ward leader (no ward children)
+    # parses as calling-less and the gate blocks a sitting bishop.
+    from lcr_client.models import UserContext
+    live_bishop = {
+        "individualId": "ind-1",
+        "unit": {"type": "WARD", "unitName": "Cary 1st Ward", "unitNumber": 127833,
+                 "children": None},
+        "roles": None,
+        "platformUserContext": {"user": {"targetUser": {
+            "selectedUnitContext": {
+                "unit": {"unitName": "Cary 1st Ward", "unitNumber": 127833},
+                "positions": [{"positionType": {"id": 4, "name": "Bishop"}, "unit": None}],
+            },
+            "supportedUnitContexts": [],
+        }}},
+    }
+    ctx = UserContext.from_api(live_bishop)
+    check("live shape: positions read", len(ctx.positions) == 1)
+    check("live shape: active position derived", ctx.active_position == "Bishop")
+    check("live shape: unit from classic leg", ctx.unit_number == 127833)
+    check("live shape: bishop not calling-less", enroll._clearly_no_calling(ctx) is False)
+
+    live_member = {
+        "individualId": "ind-2",
+        "unit": {"type": "WARD", "unitName": "Cary 1st Ward", "unitNumber": 127833,
+                 "children": None},
+        "roles": None,
+        "platformUserContext": {"user": {"targetUser": {
+            "selectedUnitContext": {
+                "unit": {"unitName": "Cary 1st Ward", "unitNumber": 127833},
+                "positions": None,
+            },
+            "supportedUnitContexts": [],
+        }}},
+    }
+    ctx2 = UserContext.from_api(live_member)
+    check("live shape: member still calling-less", enroll._clearly_no_calling(ctx2) is True)
+
+    classic = {"individualId": "ind-3", "activePositionEnglish": "Stake Clerk",
+               "positions": [{"name": "Stake Clerk"}],
+               "unit": {"unitName": "S", "unitNumber": 1, "children": []}, "roles": []}
+    ctx3 = UserContext.from_api(classic)
+    check("classic shape still parses", ctx3.active_position == "Stake Clerk"
+          and len(ctx3.positions) == 1)
+
+
+def test_calling_gate_roles_guard() -> None:
+    # Even with a calling-less ctx, an email holding provisioned roles is NEVER blocked
+    # or cached as calling-less (roles are provisioned FROM callings nightly).
+    import types as _types
+    ctx = _types.SimpleNamespace(active_position=None, positions=[], child_units=[],
+                                 unit_number=127833, unit_name="Cary 1st Ward")
+    audited, cached, restore = _gate_env(ctx, {"coverage": {}, "access_rank": 3})
+    old_scope = enroll._role_scope
+    enroll._role_scope = lambda email: "ward_leader×1"
+    try:
+        out = enroll.evaluate_and_maybe_store(
+            [{"name": "sid", "value": "x", "domain": "d", "path": "/"}],
+            {"email": "bishop@example.org"}, False, request_id="rid-guard")
+        check("roles guard: bishop not blocked", out.get("authorized") is True)
+        check("roles guard: flag cached True", cached.get("has_calling") is True)
+        check("roles guard: audit not blocked", audited.get("phase") != "gate")
+    finally:
+        enroll._role_scope = old_scope
+        restore()
+
+
+def test_okta_428_retry_and_message() -> None:
+    # Okta intermittently 428s the IDX identify step (no credentials rejected). The broker
+    # retries ONCE on a fresh transaction, and the final error names working alternatives.
+    from lcr_client.okta_login import LoginError
+    check("428 classifier: identify+428", okta_flow._is_identify_428(
+        LoginError("IDX step identify failed: HTTP 428")) is True)
+    check("428 classifier: other step ignored", okta_flow._is_identify_428(
+        LoginError("IDX step answer failed: HTTP 428")) is False)
+    e = okta_flow.friendly_auth_error(LoginError("IDX step identify failed: HTTP 428"))
+    check("428: classified precondition", getattr(e, "kind", "") == "okta_precondition")
+    check("428: message names backup sign-in", "backup sign-in" in str(e))
+    check("428: raw kept as root_cause", "428" in e.root_cause)
+
+    calls = {"n": 0}
+    old_once = okta_flow._drive_to_password_once
+
+    def flaky(session, identifier, password, login_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise LoginError("IDX step identify failed: HTTP 428")
+        return ({"successWithInteractionCode": {}}, "ver")
+
+    class _Jar:
+        cleared = False
+
+        def clear(self):
+            self.cleared = True
+
+    class _Session:
+        cookies = _Jar()
+
+    okta_flow._drive_to_password_once = flaky
+    old_sleep = okta_flow.time.sleep
+    okta_flow.time.sleep = lambda s: None
+    try:
+        payload, _ver = okta_flow._drive_to_password(_Session(), "u", "p", "lid")
+        check("428: retried once and succeeded", calls["n"] == 2 and "successWithInteractionCode" in payload)
+        check("428: cookies cleared for fresh transaction", _Session.cookies.cleared is True)
+    finally:
+        okta_flow._drive_to_password_once = old_once
+        okta_flow.time.sleep = old_sleep
 
 
 def test_login_eval_first_login_sync_gate() -> None:
@@ -1559,8 +1676,16 @@ def test_login_eval_fast_calling_gate() -> None:
     # has_calling=False must be blocked SYNCHRONOUSLY in _login_eval (in the login response, zero
     # LCR) — not deferred to the background eval whose verdict lands after the ≤5s budget. A cached
     # leader (has_calling=True) is NOT fast-blocked; the eval runs as before.
+    # Roles guard (2026-12-07): a cached has_calling=False must NOT block an account whose
+    # verified email holds provisioned user_roles (the Cary 1st bishop false-block).
     called = {"eval": False}
     old = enroll.evaluate_and_maybe_store
+    old_scope = enroll._role_scope
+    old_refresh = enroll.refresh_cached_identity
+    # Hermetic: the cached-lane background refresh would otherwise run a REAL LCR
+    # identity leg on a pool thread and race later tests' patched transports.
+    enroll.refresh_cached_identity = lambda *a, **k: None
+    enroll._role_scope = lambda email: "none"
     enroll.evaluate_and_maybe_store = (
         lambda *a, **k: (called.__setitem__("eval", True), {"authorized": True})[1])
     try:
@@ -1581,8 +1706,22 @@ def test_login_eval_fast_calling_gate() -> None:
         out2 = appmod._login_eval(res_ok, False, "rid-okgate")
         check("leader cached: not fast-blocked (eval runs)", called["eval"] is True)
         check("leader cached: authorized true", out2.get("authorized") is True)
+
+        # Bishop case: stale has_calling=False in the cache, but the email HOLDS a
+        # provisioned role → never fast-blocked; the full eval runs and re-derives.
+        called["eval"] = False
+        enroll._role_scope = lambda email: "ward_leader×1"
+        res_bishop = {"cookies": [{"name": "x", "value": "y", "domain": "d", "path": "/"}],
+                      "identity": {"email": "bishop@example.org", "cached": True,
+                                   "has_calling": False, "unit_number": 127833,
+                                   "stake_name": "Cary 1st Ward", "login_username": "bishop1"}}
+        out3 = appmod._login_eval(res_bishop, False, "rid-bishopgate")
+        check("bishop with roles: not fast-blocked (eval runs)", called["eval"] is True)
+        check("bishop with roles: authorized true", out3.get("authorized") is True)
     finally:
         enroll.evaluate_and_maybe_store = old
+        enroll._role_scope = old_scope
+        enroll.refresh_cached_identity = old_refresh
 
 
 def test_zero_lcr_lane_requires_has_calling() -> None:
@@ -2715,6 +2854,9 @@ def main() -> int:
     test_calling_gate_passes_leader()
     test_calling_gate_partial_context_passes()
     test_calling_gate_check_sync()
+    test_user_context_live_shape()
+    test_calling_gate_roles_guard()
+    test_okta_428_retry_and_message()
     test_login_eval_first_login_sync_gate()
     test_login_eval_fast_calling_gate()
     test_zero_lcr_lane_requires_has_calling()

@@ -659,6 +659,11 @@ def calling_gate_check(cookies: list[dict], identity: dict, *,
         logger.info("first-login calling gate skipped (LCR error → allow): %s", exc)
         return None
     no_calling = _clearly_no_calling(ctx)
+    if no_calling and _holds_roles(identity.get("email")):
+        # Roles guard: provisioned roles outrank a calling-less parse (LCR shape drift).
+        logger.warning("first-login gate: no-calling parse but %s holds roles — not blocking",
+                       identity.get("email"))
+        no_calling = False
     identity_cache.set_unit(identity.get("login_username") or identity.get("username") or "",
                             identity, ctx.unit_number, ctx.unit_name, has_calling=not no_calling)
     if not no_calling:
@@ -752,6 +757,15 @@ def _role_scope(email) -> str:
         return "unknown"
 
 
+def _holds_roles(email) -> bool:
+    """True when the verified email already holds provisioned user_roles — the DB truth
+    (nightly-synced from callings, RLS-matched by this email). The calling gate must
+    never block such an account: its user-context read can lie when LCR reshapes the
+    payload (2026-12-06: a sitting bishop parsed as calling-less and was blocked),
+    while a role row cannot exist without a calling behind it."""
+    return _role_scope(email) not in ("none", "unknown")
+
+
 def _audit_login(email, name, ctx, access, authorized, rank, outcome, error=None,
                  request_id=None, duration_ms=None, phase=None) -> None:
     """Best-effort login-audit row (who / stake / callings / access / outcome) for admin debugging
@@ -836,6 +850,12 @@ def evaluate_and_maybe_store(cookies: list[dict], identity: dict, store: bool, *
     # Record the unit now (this is what makes this user's NEXT login zero-LCR) plus the
     # calling-gate outcome the zero-LCR lane will require.
     no_calling = _clearly_no_calling(ctx)
+    if no_calling and _holds_roles(identity.get("email")):
+        # Roles guard (2026-12-07 bishop incident): never cache a calling-less verdict —
+        # or block — over provisioned roles; the parse, not the leader, is wrong.
+        logger.warning("login eval: no-calling parse but %s holds roles — not blocking",
+                       identity.get("email"))
+        no_calling = False
     identity_cache.set_unit(identity.get("login_username") or identity.get("username") or "",
                             identity, ctx.unit_number, ctx.unit_name,
                             has_calling=not no_calling)
@@ -1203,10 +1223,14 @@ def refresh_cached_identity(cookies: list[dict], login_username: str) -> None:
         ident["login_username"] = login_username
         ctx = _client_from_cookies(okta_flow.serialize_cookies(s)).user_context()
         # Refresh the calling-gate flag too: a released leader stops riding the zero-LCR lane by
-        # their next login; a newly-called leader heals the other way.
+        # their next login; a newly-called leader heals the other way. Roles guard: never
+        # cache calling-less over provisioned roles (a parse lie would re-poison the flag).
+        has_calling = not _clearly_no_calling(ctx)
+        if not has_calling and _holds_roles(ident.get("email")):
+            has_calling = True
         identity_cache.put(login_username or ident.get("username") or "", ident,
                            unit_number=ctx.unit_number, stake_name=ctx.unit_name,
-                           has_calling=not _clearly_no_calling(ctx))
+                           has_calling=has_calling)
         obs.event("identity.refresh", status="ok",
                   duration_ms=round((_time.monotonic() - t0) * 1000, 1))
         logger.info("identity cache refreshed for login=%s (%.1fs, unit=%s)",
