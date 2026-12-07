@@ -1,0 +1,50 @@
+name: Freshness watchdog
+
+# The INDEPENDENT stale-data check (Nov 2026 lesson): the daily sync died in its own
+# "Install dependencies" step for ~3 weeks and no alert could fire, because every alert
+# lived inside the sync itself. This workflow shares nothing with it — own runner, own
+# minimal pip set (psycopg2/requests/dotenv only; NO requirements.txt, NO Playwright) —
+# and emails the owner when a unit has missed 2+ daily updates in a row (once per streak).
+# scripts/freshness_watchdog.py + migration 0069_unit_freshness.
+
+on:
+  schedule:
+    # 20:00 UTC = 15:00/16:00 ET — after the 7:00 ET sync window AND the day's hourly
+    # retries, so a unit flagged here genuinely missed today's update.
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Evaluate + print only (no counters, no email)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: freshness-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    # Pinned like daily-sync (the ubuntu-26 migration is what stranded the sync).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      RESEND_FROM: ${{ secrets.RESEND_FROM }}
+      APP_URL: ${{ secrets.APP_URL }}
+      OWNER_EMAIL: ${{ secrets.OWNER_EMAIL }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: "3.12"
+      - run: pip install psycopg2-binary requests python-dotenv
+      - name: Check per-unit freshness
+        run: |
+          ARGS=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="--dry-run"; fi
+          python scripts/freshness_watchdog.py $ARGS

@@ -393,6 +393,20 @@ def sync_stake(client: LcrClient, members: list[dict], conn,
             access_levels.persist_catalog(conn, access["features"])
     except Exception as exc:  # noqa: BLE001 — never fail the data sync over the catalog
         logger.warning("access catalog skipped for stake %s: %s", stake_id, exc)
+    # Per-unit freshness (0069): every unit this sync covered is stamped fresh — including
+    # units with zero covenant-path members — so the independent watchdog can prove daily
+    # coverage per unit (and catch a sync that dies before it ever gets here). A single-unit
+    # refetch stamps only that unit; units that FAILED this run keep their old stamp.
+    try:
+        if only_unit is not None:
+            fresh_ids = ([unit_id_by_number[int(only_unit)]]
+                         if int(only_unit) in unit_id_by_number else [])
+        else:
+            fresh_ids = [uid for num, uid in unit_id_by_number.items() if num not in failed]
+        stamped = db.touch_units_synced(conn, stake_id, fresh_ids)
+        logger.info("unit freshness: stamped %d unit(s) fresh for stake %s", stamped, ctx.unit_number)
+    except Exception as exc:  # noqa: BLE001 — freshness is ops telemetry; never fail the sync
+        logger.error("unit freshness stamp FAILED for stake %s: %s", ctx.unit_number, exc)
     db.touch_stake_synced(conn, stake_id)
     db.set_sync_state(conn, stake_id, "done")
     return {"stake": ctx.unit_name, "stake_unit": ctx.unit_number, "stake_id": stake_id,

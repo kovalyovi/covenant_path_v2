@@ -82,16 +82,20 @@ def run() -> int:
 
         # DBRLS-02: a credential write with NO access posture must NOT mint a stake_leader role;
         # an access-bearing write (the real enroll path) does. Trigger: bind_provider_stake_role.
+        # Migration 0068: one credential row per (stake_id, principal_email) — conflict on that
+        # pair, and scope the access-bearing update to THIS test row only.
         cur.execute("insert into stake_credentials "
                     "(stake_id, principal_email, credential_enc, access_rank, granting_role_ids, revoked) "
-                    "values (%s,'spoof@evil.test','x',null,null,false) on conflict (stake_id) do update set "
-                    "principal_email=excluded.principal_email, access_rank=excluded.access_rank, "
+                    "values (%s,'spoof@evil.test','x',null,null,false) "
+                    "on conflict (stake_id, principal_email) do update set "
+                    "access_rank=excluded.access_rank, "
                     "granting_role_ids=excluded.granting_role_ids, credential_enc=excluded.credential_enc, "
                     "revoked=excluded.revoked", (sid,))
         cur.execute("select count(*) from user_roles where stake_id=%s and lower(email)='spoof@evil.test'", (sid,))
         checks.append(("DBRLS-02 bare credential write binds no role", cur.fetchone()[0], 0))
         cur.execute("update stake_credentials set principal_email='realleader@example.org', "
-                    "access_rank=10, granting_role_ids=array[1]::integer[] where stake_id=%s", (sid,))
+                    "access_rank=10, granting_role_ids=array[1]::integer[] "
+                    "where stake_id=%s and principal_email='spoof@evil.test'", (sid,))
         cur.execute("select count(*) from user_roles where stake_id=%s and lower(email)='realleader@example.org'", (sid,))
         checks.append(("DBRLS-02 access-bearing write binds role", cur.fetchone()[0], 1))
 

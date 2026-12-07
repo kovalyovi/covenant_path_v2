@@ -476,6 +476,34 @@ def touch_stake_synced(conn, stake_id: str) -> None:
     conn.commit()
 
 
+def touch_units_synced(conn, stake_id: str, unit_ids) -> int:
+    """Stamp every unit this sync COVERED as fresh (migration 0069): last_synced_at=now(),
+    the missed-day counter reset, and any prior stale alert cleared so the next streak
+    re-alerts. Coverage is a property of the sync, not of having member rows — a unit with
+    zero covenant-path members is still updated. Returns rows stamped. Raises on failure:
+    the caller logs it loudly (a silently-skipped stamp is exactly how stale units went
+    unnoticed in Nov 2026) but never fails the data sync over it."""
+    ids = [str(u) for u in (unit_ids or []) if u]
+    if not ids:
+        return 0
+    with conn.cursor() as cur:
+        cur.execute(
+            """insert into unit_freshness (unit_id, stake_id, last_synced_at,
+                                           consecutive_missed_days, last_alerted_at,
+                                           alerted_for, updated_at)
+               select u.id, u.stake_id, now(), 0, null, null, now()
+                 from units u
+                where u.id::text = any(%s) and u.stake_id = %s
+               on conflict (unit_id) do update
+                 set stake_id = excluded.stake_id, last_synced_at = now(),
+                     consecutive_missed_days = 0, last_alerted_at = null,
+                     alerted_for = null, updated_at = now()""",
+            (ids, stake_id))
+        n = cur.rowcount
+    conn.commit()
+    return n
+
+
 def update_stake_kpis(conn, stake_id: str, kpis: dict) -> None:
     with conn.cursor() as cur:
         cur.execute("update stakes set kpis = %s, kpis_updated_at = now() where id = %s",
